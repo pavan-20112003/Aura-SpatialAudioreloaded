@@ -1,0 +1,6 @@
+{
+  "name": "AURA – Spatial Audio Studio",
+  "description": "Browser-native spatial audio mastering studio for real-time stereo expansion, stationary depth shaping, multi-band EQ, A/B comparison, and lossless/compressed export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

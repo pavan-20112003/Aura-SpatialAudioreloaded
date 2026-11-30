@@ -1,0 +1,78 @@
+export type SpatialProfileId =
+  | 'original'
+  | 'natural'
+  | '8d'
+  | '16d'
+  | '32d'
+  | '64d'
+  | '128d'
+  | '256d'
+  | '512d'
+  | '1000d'
+  | '5000d'
+  | '8000d'
+  | 'custom';
+
+export type MotionDirection = 'ping_pong' | 'left_to_right' | 'right_to_left';
+
+export interface DspParams {
+  stereoWidth: number; // 0 to 200 (%)
+  midSideBalance: number; // -12 to +12 (dB)
+  depth: number; // 0 to 100 (%)
+  earlyReflections: number; // 0 to 100 (%)
+  reverb: number; // 0 to 100 (%)
+  bassPreservation: number; // 0 to 100 (%)
+  trebleClarity: number; // -6 to +6 (dB)
+  vocalPreservation: number; // 0 to 100 (%)
+  instrumentSeparation: number; // 0 to 100 (%)
+  outputGain: number; // -12 to +6 (dB)
+  wetDryMix: number; // 0 to 100 (%)
+  motionEnabled: boolean; // OFF by default (Stationary spatial mode)
+  motionDirection: MotionDirection; // Travel pattern when motionEnabled is true
+  motionRate: number; // 0.05 to 0.35 Hz
+  motionDepth: number; // 0 to 100 (%)
+  limiterEnabled: boolean;
+  monoCheck: boolean;
+}
+
+export interface SpatialProfile {
+  id: SpatialProfileId;
+  name: string;
+  shortLabel: string;
+  tagline: string;
+  description: string;
+  category: 'reference' | 'studio' | 'expansive';
+  params: DspParams;
+}
+
+export type EqBandCount = 5 | 10 | 20;
+
+export type EqPresetId =
+  | 'flat'
+  | 'bass_boost'
+  | 'treble'
+  | 'u_shaped'
+  | 'v_shaped'
+  | 'warm'
+  | 'vocal_clarity'
+  | 'instrument_clarity'
+  | 'custom';
+
+export interface EqConfig {
+  enabled: boolean;
+  bandCount: EqBandCount;
+  presetId: EqPresetId;
+  preampDb: number; // -12 to +12 dB
+  bassDb: number; // -12 to +12 dB
+  trebleDb: number; // -12 to +12 dB
+  gains: number[]; // length matches bandCount, -12 to +12 dB
+  limiterEnabled: boolean;
+}
+
+export interface CustomPreset {
+  id: string;
+  name: string;
+  params: DspParams;
+  eqConfig: EqConfig;
+  createdAt: number;
+}
