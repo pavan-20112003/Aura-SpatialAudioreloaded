@@ -1,4 +1,4 @@
-import type { DspParams, EqConfig } from '../types/processing';
+import type { DeviceProfile, DspParams, EqConfig } from '../types/processing';
 import {
   buildEqualizerFrequencies,
   calculateMonoCompatibility,
@@ -12,10 +12,12 @@ export interface SpatialGraphNodes {
   outputNode: AudioNode;
   eqPreamp: GainNode;
   eqBass: BiquadFilterNode;
+  eqMidrange: BiquadFilterNode;
   eqTreble: BiquadFilterNode;
   eqFilters: BiquadFilterNode[];
   midGain: GainNode;
   vocalFocus: BiquadFilterNode;
+  vocalReduceFilter: BiquadFilterNode;
   sideWidthGain: GainNode;
   bassSideCut: BiquadFilterNode;
   instrumentLift: BiquadFilterNode;
@@ -26,6 +28,11 @@ export interface SpatialGraphNodes {
   depthWetGain: GainNode;
   drySpatialGain: GainNode;
   trebleClarityFilter: BiquadFilterNode;
+  deviceBassTrim: BiquadFilterNode;
+  deviceMidTrim: BiquadFilterNode;
+  deviceTrebleTrim: BiquadFilterNode;
+  balanceGainL: GainNode;
+  balanceGainR: GainNode;
   motionPanner: StereoPannerNode;
   motionSource: AudioBufferSourceNode;
   motionLfoGain: GainNode;
@@ -55,16 +62,22 @@ export function buildSpatialDspGraph(
   ctx: BaseAudioContext,
   params: DspParams,
   eqConfig: EqConfig,
+  deviceProfile?: DeviceProfile | null,
 ): SpatialGraphNodes {
   const inputGain = ctx.createGain();
   inputGain.channelCount = 2;
   inputGain.channelCountMode = 'explicit';
 
-  // 1. Equaliser Stage
+  // 1. Equaliser Stage (Preamp -> Bass Shelf -> Multi-Band Peaking -> Midrange Contour -> Treble Shelf)
   const eqPreamp = ctx.createGain();
   const eqBass = ctx.createBiquadFilter();
   eqBass.type = 'lowshelf';
   eqBass.frequency.value = 110;
+
+  const eqMidrange = ctx.createBiquadFilter();
+  eqMidrange.type = 'peaking';
+  eqMidrange.frequency.value = 1000;
+  eqMidrange.Q.value = 0.85;
 
   const eqTreble = ctx.createBiquadFilter();
   eqTreble.type = 'highshelf';
@@ -88,7 +101,8 @@ export function buildSpatialDspGraph(
     eqChainTail.connect(f);
     eqChainTail = f;
   }
-  eqChainTail.connect(eqTreble);
+  eqChainTail.connect(eqMidrange);
+  eqMidrange.connect(eqTreble);
   eqChainTail = eqTreble;
 
   // 2. Mid-Side Encoding Matrix
@@ -115,14 +129,21 @@ export function buildSpatialDspGraph(
   sideL.connect(sideSum);
   sideR.connect(sideSum);
 
-  // Mid processing (vocal focus + M/S balance)
+  // Mid processing (vocal focus + optional vocal attenuation + M/S balance)
   const vocalFocus = ctx.createBiquadFilter();
   vocalFocus.type = 'peaking';
   vocalFocus.frequency.value = 2100;
   vocalFocus.Q.value = 0.9;
+
+  const vocalReduceFilter = ctx.createBiquadFilter();
+  vocalReduceFilter.type = 'peaking';
+  vocalReduceFilter.frequency.value = 1150;
+  vocalReduceFilter.Q.value = 0.65;
+
   const midGain = ctx.createGain();
   midSum.connect(vocalFocus);
-  vocalFocus.connect(midGain);
+  vocalFocus.connect(vocalReduceFilter);
+  vocalReduceFilter.connect(midGain);
 
   // Side processing (bass preservation cut + instrument separation + stereo width)
   const bassSideCut = ctx.createBiquadFilter();
@@ -198,10 +219,38 @@ export function buildSpatialDspGraph(
   depthMerger.connect(depthWetGain);
   depthWetGain.connect(spatialSum);
 
-  // 4. Treble Air Clarity + Optional Motion Panner (OFF by default)
+  // 4. Treble Air Clarity + Device Profile Calibration + L/R Balance + Optional Motion Panner
   const trebleClarityFilter = ctx.createBiquadFilter();
   trebleClarityFilter.type = 'highshelf';
   trebleClarityFilter.frequency.value = 9000;
+
+  const deviceBassTrim = ctx.createBiquadFilter();
+  deviceBassTrim.type = 'lowshelf';
+  deviceBassTrim.frequency.value = 115;
+
+  const deviceMidTrim = ctx.createBiquadFilter();
+  deviceMidTrim.type = 'peaking';
+  deviceMidTrim.frequency.value = 1200;
+  deviceMidTrim.Q.value = 0.8;
+
+  const deviceTrebleTrim = ctx.createBiquadFilter();
+  deviceTrebleTrim.type = 'highshelf';
+  deviceTrebleTrim.frequency.value = 7500;
+
+  const balSplitter = ctx.createChannelSplitter(2);
+  const balanceGainL = ctx.createGain();
+  const balanceGainR = ctx.createGain();
+  const balMerger = ctx.createChannelMerger(2);
+
+  spatialSum.connect(trebleClarityFilter);
+  trebleClarityFilter.connect(deviceBassTrim);
+  deviceBassTrim.connect(deviceMidTrim);
+  deviceMidTrim.connect(deviceTrebleTrim);
+  deviceTrebleTrim.connect(balSplitter);
+  balSplitter.connect(balanceGainL, 0);
+  balSplitter.connect(balanceGainR, 1);
+  balanceGainL.connect(balMerger, 0, 0);
+  balanceGainR.connect(balMerger, 0, 1);
 
   const motionPanner = ctx.createStereoPanner();
   const motionCycleLen = Math.max(256, Math.round(ctx.sampleRate));
@@ -220,8 +269,7 @@ export function buildSpatialDspGraph(
   motionLfoGain.connect(motionPanner.pan);
   motionSource.start(0);
 
-  spatialSum.connect(trebleClarityFilter);
-  trebleClarityFilter.connect(motionPanner);
+  balMerger.connect(motionPanner);
 
   // 5. Master Gain Compensation + Mono Fold-Down Check
   const masterGain = ctx.createGain();
@@ -269,10 +317,12 @@ export function buildSpatialDspGraph(
     outputNode: postLimiterMerge,
     eqPreamp,
     eqBass,
+    eqMidrange,
     eqTreble,
     eqFilters,
     midGain,
     vocalFocus,
+    vocalReduceFilter,
     sideWidthGain,
     bassSideCut,
     instrumentLift,
@@ -283,6 +333,11 @@ export function buildSpatialDspGraph(
     depthWetGain,
     drySpatialGain,
     trebleClarityFilter,
+    deviceBassTrim,
+    deviceMidTrim,
+    deviceTrebleTrim,
+    balanceGainL,
+    balanceGainR,
     motionPanner,
     motionSource,
     motionLfoGain,
@@ -306,7 +361,7 @@ export function buildSpatialDspGraph(
     },
   };
 
-  applyParamsToGraph(ctx, nodes, params, eqConfig, false);
+  applyParamsToGraph(ctx, nodes, params, eqConfig, false, false, deviceProfile);
   return nodes;
 }
 
@@ -317,6 +372,7 @@ export function applyParamsToGraph(
   eqConfig: EqConfig,
   smooth = true,
   rebuildImpulse = false,
+  deviceProfile?: DeviceProfile | null,
 ): void {
   const now = ctx.currentTime;
   const setParam = (param: AudioParam, value: number) => {
@@ -329,21 +385,39 @@ export function applyParamsToGraph(
 
   // EQ values
   const eqActive = eqConfig.enabled;
+  const midContourDb = Number.isFinite(eqConfig.midrangeDb) ? eqConfig.midrangeDb : 0;
+  const vocalRedPct = Number.isFinite(eqConfig.vocalReduction)
+    ? Math.max(0, Math.min(100, eqConfig.vocalReduction))
+    : 0;
+  const balanceVal = Number.isFinite(eqConfig.balance)
+    ? Math.max(-100, Math.min(100, eqConfig.balance))
+    : 0;
+
   setParam(nodes.eqPreamp.gain, eqActive ? dbToGain(eqConfig.preampDb) : 1);
   setParam(nodes.eqBass.gain, eqActive ? eqConfig.bassDb : 0);
+  setParam(nodes.eqMidrange.gain, eqActive ? midContourDb : 0);
   setParam(nodes.eqTreble.gain, eqActive ? eqConfig.trebleDb : 0);
   nodes.eqFilters.forEach((f, idx) => {
     const g = eqActive ? (eqConfig.gains[idx] ?? 0) : 0;
     setParam(f.gain, g);
   });
 
-  // Mid-Side Matrix
+  // L/R Balance (independent of EQ toggle so user balance always works cleanly)
+  const gainL = balanceVal > 0 ? Math.max(0, 1 - balanceVal / 100) : 1;
+  const gainR = balanceVal < 0 ? Math.max(0, 1 + balanceVal / 100) : 1;
+  setParam(nodes.balanceGainL.gain, gainL);
+  setParam(nodes.balanceGainR.gain, gainR);
+
+  // Mid-Side Matrix + Device Profile Width Calibration
   const wetMix = params.wetDryMix / 100;
-  const effectiveWidth = 1 + ((params.stereoWidth / 100) - 1) * wetMix;
+  const widthScale = deviceProfile?.widthScale ?? 1;
+  const effectiveWidth = (1 + ((params.stereoWidth / 100) - 1) * wetMix) * widthScale;
   const msBal = params.midSideBalance * wetMix;
 
-  setParam(nodes.midGain.gain, dbToGain(msBal * 0.4));
+  const midDropFactor = 1 - (vocalRedPct / 100) * 0.45;
+  setParam(nodes.midGain.gain, dbToGain(msBal * 0.4) * midDropFactor);
   setParam(nodes.vocalFocus.gain, (params.vocalPreservation / 100) * 2.2 * wetMix);
+  setParam(nodes.vocalReduceFilter.gain, -(vocalRedPct / 100) * 16);
 
   setParam(nodes.bassSideCut.gain, -(params.bassPreservation / 100) * 18 * wetMix);
   setParam(nodes.instrumentLift.gain, (params.instrumentSeparation / 100) * 3.4 * wetMix);
@@ -361,8 +435,11 @@ export function applyParamsToGraph(
     nodes.convolver.buffer = makeImpulseAudioBuffer(ctx, params);
   }
 
-  // Treble Air Clarity
+  // Treble Air Clarity + Device Output Calibration Trims
   setParam(nodes.trebleClarityFilter.gain, params.trebleClarity * wetMix);
+  setParam(nodes.deviceBassTrim.gain, deviceProfile?.bassTrimDb ?? 0);
+  setParam(nodes.deviceMidTrim.gain, deviceProfile?.midTrimDb ?? 0);
+  setParam(nodes.deviceTrebleTrim.gain, deviceProfile?.trebleTrimDb ?? 0);
 
   // Stationary vs Motion Mode (Motion is OFF by default; supports ping_pong, left_to_right, right_to_left)
   setParam(nodes.motionSource.playbackRate, params.motionRate);
@@ -393,6 +470,7 @@ export async function renderAudioOffline(
   targetSampleRate?: number,
   onProgress?: (pct: number) => void,
   signal?: AbortSignal,
+  deviceProfile?: DeviceProfile | null,
 ): Promise<{
   renderedBuffer: AudioBuffer;
   monoScore: number;
@@ -409,7 +487,7 @@ export async function renderAudioOffline(
   const source = offlineCtx.createBufferSource();
   source.buffer = sourceBuffer;
 
-  const graph = buildSpatialDspGraph(offlineCtx, params, eqConfig);
+  const graph = buildSpatialDspGraph(offlineCtx, params, eqConfig, deviceProfile);
   source.connect(graph.inputGain);
   graph.outputNode.connect(offlineCtx.destination);
   source.start(0);
@@ -455,7 +533,7 @@ export interface LiveMeterSnapshot {
 
 /**
  * Real-time playback engine with glitch-free A/B switching (Original vs Processed),
- * live EQ/DSP updates, playback rate, loop, seek, and real FFT/Stereo metering.
+ * live EQ/DSP updates, device profile trim calibration, playback rate, loop, seek, and real FFT/Stereo metering.
  */
 export class RealtimeAudioEngine {
   private ctx: AudioContext | null = null;
@@ -488,6 +566,7 @@ export class RealtimeAudioEngine {
 
   private params: DspParams;
   private eqConfig: EqConfig;
+  private deviceProfile: DeviceProfile | null = null;
   private onEndedCallback?: () => void;
 
   constructor(initialParams: DspParams, initialEq: EqConfig) {
@@ -515,6 +594,13 @@ export class RealtimeAudioEngine {
     this.onEndedCallback = cb;
   }
 
+  public setDeviceProfile(profile: DeviceProfile | null): void {
+    this.deviceProfile = profile;
+    if (this.ctx && this.graph && this.isPlaying) {
+      applyParamsToGraph(this.ctx, this.graph, this.params, this.eqConfig, true, false, profile);
+    }
+  }
+
   public updateDsp(params: DspParams, eqConfig: EqConfig): void {
     const bandCountChanged = eqConfig.bandCount !== this.currentBandCount;
     const directionChanged = params.motionDirection !== this.currentMotionDirection;
@@ -528,11 +614,10 @@ export class RealtimeAudioEngine {
 
     if (this.ctx && this.graph && this.isPlaying) {
       if (bandCountChanged || directionChanged) {
-        // Rebuild graph smoothly at current playback position
         const pos = this.getCurrentTime();
         void this.play(pos);
       } else {
-        applyParamsToGraph(this.ctx, this.graph, params, eqConfig, true, rebuildImpulse);
+        applyParamsToGraph(this.ctx, this.graph, params, eqConfig, true, rebuildImpulse, this.deviceProfile);
       }
     }
   }
@@ -605,7 +690,7 @@ export class RealtimeAudioEngine {
     source.playbackRate.value = this.playbackRate;
     source.loop = this.loop;
 
-    const graph = buildSpatialDspGraph(ctx, this.params, this.eqConfig);
+    const graph = buildSpatialDspGraph(ctx, this.params, this.eqConfig, this.deviceProfile);
     this.lastImpulseSignature = `${this.params.earlyReflections}_${this.params.depth}_${this.params.reverb}`;
 
     const dryAbGain = ctx.createGain();

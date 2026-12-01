@@ -451,6 +451,56 @@ async function startServer() {
     }
   });
 
+  // Honest Android APK release check — never fakes or simulates an APK binary
+  const resolveExistingApkPath = (): string | null => {
+    const candidates = [
+      path.resolve(__dirname, 'android/app/build/outputs/apk/release/app-release.apk'),
+      path.resolve(__dirname, 'android/app/build/outputs/apk/debug/app-debug.apk'),
+      path.resolve(__dirname, 'dist/aura-spatial-release.apk'),
+    ];
+    for (const candidate of candidates) {
+      if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+        return candidate;
+      }
+    }
+    return null;
+  };
+
+  app.get('/api/android/release-status', (_req, res) => {
+    const apkPath = resolveExistingApkPath();
+    const apkStat = apkPath ? fs.statSync(apkPath) : null;
+    const androidProjectIncluded = fs.existsSync(
+      path.resolve(__dirname, 'android/app/build.gradle.kts'),
+    );
+    res.json({
+      apkAvailable: Boolean(apkPath),
+      apkDownloadUrl: apkPath ? '/api/android/release-apk' : null,
+      apkFileName: apkPath ? path.basename(apkPath) : null,
+      apkSizeBytes: apkStat ? apkStat.size : null,
+      androidProjectIncluded,
+      packageName: 'com.aura.spatialaudio',
+      minAndroidVersion: 'Android 10 (API 29)',
+      targetAndroidVersion: 'Android 15 (API 35)',
+      reason: apkPath
+        ? 'Compiled Android APK is available on disk.'
+        : 'JDK and Android SDK are not installed in this server container, so a signed APK binary has not been compiled here. Open /android in Android Studio or run ./gradlew assembleRelease locally.',
+    });
+  });
+
+  app.get('/api/android/release-apk', (_req, res) => {
+    const apkPath = resolveExistingApkPath();
+    if (!apkPath) {
+      res.status(404).json({
+        error:
+          'No compiled Android APK exists in this environment. Build /android/app with Gradle & Android SDK first.',
+      });
+      return;
+    }
+    res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+    res.setHeader('Content-Disposition', `attachment; filename="${path.basename(apkPath)}"`);
+    fs.createReadStream(apkPath).pipe(res);
+  });
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({

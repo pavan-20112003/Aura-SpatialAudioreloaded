@@ -25,6 +25,7 @@ import { SpectrumVisualizer } from '../components/SpectrumVisualizer';
 import { ProfileSelector } from '../components/ProfileSelector';
 import { AdvancedControls } from '../components/AdvancedControls';
 import { Equalizer } from '../components/Equalizer';
+import { PresetManagerSection } from '../components/PresetManagerSection';
 import { formatBytes, formatSampleRate, formatTime } from '../utils/formatters';
 
 interface StudioViewProps {
@@ -37,6 +38,7 @@ interface StudioViewProps {
   dspParams: DspParams;
   eqConfig: EqConfig;
   customPresets: CustomPreset[];
+  audioPresetsLibrary: CustomPreset[];
   engine: RealtimeAudioEngine;
   isPlaying: boolean;
   currentTime: number;
@@ -49,10 +51,13 @@ interface StudioViewProps {
   onResetProfile: () => void;
   onChangeParam: <K extends keyof DspParams>(key: K, val: DspParams[K]) => void;
   onUpdateEq: (updater: (prev: EqConfig) => EqConfig) => void;
+  onResetEq: () => void;
   onChangeEqBandCount: (count: EqBandCount) => void;
   onApplyEqPreset: (preset: EqPresetId) => void;
   onSavePreset: (name: string) => Promise<void>;
   onLoadPreset: (preset: CustomPreset) => void;
+  onRenamePreset: (preset: CustomPreset, newName: string) => Promise<void>;
+  onUpdatePresetFromCurrent: (preset: CustomPreset) => Promise<void>;
   onDeletePreset: (id: string) => Promise<void>;
   onSaveVersion: (name?: string, overwriteId?: string) => Promise<ProcessedVersion | null>;
   onLoadVersion: (ver: ProcessedVersion) => Promise<void>;
@@ -73,6 +78,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
   dspParams,
   eqConfig,
   customPresets,
+  audioPresetsLibrary,
   engine,
   isPlaying,
   currentTime,
@@ -85,10 +91,13 @@ export const StudioView: React.FC<StudioViewProps> = ({
   onResetProfile,
   onChangeParam,
   onUpdateEq,
+  onResetEq,
   onChangeEqBandCount,
   onApplyEqPreset,
   onSavePreset,
   onLoadPreset,
+  onRenamePreset,
+  onUpdatePresetFromCurrent,
   onDeletePreset,
   onSaveVersion,
   onLoadVersion,
@@ -390,6 +399,17 @@ export const StudioView: React.FC<StudioViewProps> = ({
         onUpdateEq={onUpdateEq}
         onChangeBandCount={onChangeEqBandCount}
         onApplyPreset={onApplyEqPreset}
+        onResetEq={onResetEq}
+      />
+
+      {/* My Audio Presets Library (10 Built-In + Custom CRUD) */}
+      <PresetManagerSection
+        presets={audioPresetsLibrary}
+        onApplyPreset={onLoadPreset}
+        onCreatePreset={onSavePreset}
+        onRenamePreset={onRenamePreset}
+        onUpdatePresetFromCurrent={onUpdatePresetFromCurrent}
+        onDeletePreset={onDeletePreset}
       />
     </div>
   );

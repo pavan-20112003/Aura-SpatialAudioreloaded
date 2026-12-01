@@ -251,6 +251,36 @@ export async function saveSettings(settings: AppSettings): Promise<void> {
   db.close();
 }
 
+export interface PersistedDeviceProfileState {
+  activeDeviceProfileId: string;
+  customDeviceProfile?: {
+    bassTrimDb: number;
+    midTrimDb: number;
+    trebleTrimDb: number;
+    widthScale: number;
+  };
+}
+
+export async function loadDeviceProfileState(): Promise<PersistedDeviceProfileState | null> {
+  try {
+    const db = await openDb();
+    const tx = db.transaction(STORES.SETTINGS, 'readonly');
+    const saved = await idbRequest(tx.objectStore(STORES.SETTINGS).get('device_profile_state'));
+    db.close();
+    return (saved as PersistedDeviceProfileState | undefined) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveDeviceProfileState(state: PersistedDeviceProfileState): Promise<void> {
+  const db = await openDb();
+  const tx = db.transaction(STORES.SETTINGS, 'readwrite');
+  tx.objectStore(STORES.SETTINGS).put(state, 'device_profile_state');
+  await idbTxDone(tx);
+  db.close();
+}
+
 /**
  * Clears cached rendered version blobs while keeping original user audio and project metadata intact.
  */

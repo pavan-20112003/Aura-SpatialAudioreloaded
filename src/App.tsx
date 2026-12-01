@@ -7,6 +7,7 @@ import {
   Library,
   Settings,
   Sliders,
+  Smartphone,
   X,
 } from 'lucide-react';
 import { useStudioState, type StudioViewTab } from './hooks/useStudioState';
@@ -16,6 +17,7 @@ import { StorageIndicator } from './components/StorageIndicator';
 import { HomeView } from './views/HomeView';
 import { LibraryView } from './views/LibraryView';
 import { StudioView } from './views/StudioView';
+import { SystemAudioView } from './views/SystemAudioView';
 import { BatchCloudView } from './views/BatchCloudView';
 import { ExportView } from './views/ExportView';
 import { SettingsView } from './views/SettingsView';
@@ -25,10 +27,13 @@ const NAV_ITEMS: { id: StudioViewTab; label: string; shortLabel: string; icon: R
   { id: 'home', label: 'Home / Studio', shortLabel: 'Home', icon: Home },
   { id: 'library', label: 'Audio Library', shortLabel: 'Library', icon: Library },
   { id: 'studio', label: 'Processing Studio', shortLabel: 'Studio', icon: Sliders },
+  { id: 'system', label: 'System Audio', shortLabel: 'System', icon: Smartphone },
   { id: 'batch', label: 'Files, ZIP & Cloud', shortLabel: 'Batch', icon: CloudDownload },
   { id: 'export', label: 'Export Centre', shortLabel: 'Export', icon: Download },
   { id: 'settings', label: 'Settings', shortLabel: 'Settings', icon: Settings },
 ];
+
+const MOBILE_BOTTOM_NAV_ITEMS = NAV_ITEMS.filter((item) => item.id !== 'settings');
 
 function AuraLogoMark() {
   return (
@@ -126,22 +131,27 @@ export default function App() {
         </div>
       </aside>
 
-      {/* Mobile Compact Header (≤ 56px) */}
-      <header className="md:hidden sticky top-0 z-30 h-[52px] px-4 flex items-center justify-between gap-3 bg-white/90 dark:bg-[#0a0d16]/90 backdrop-blur-md border-b border-slate-200 dark:border-slate-800/80">
-        <div className="flex items-center gap-2.5 min-w-0">
+      {/* Mobile Compact Header (<= 56px) */}
+      <header className="md:hidden sticky top-0 z-30 h-[52px] px-3 flex items-center justify-between gap-2 bg-white/90 dark:bg-[#0a0d16]/90 backdrop-blur-md border-b border-slate-200 dark:border-slate-800/80">
+        <div className="flex items-center gap-2 min-w-0">
           <AuraLogoMark />
           <span className="text-sm font-bold tracking-tight text-slate-900 dark:text-white truncate">
             AURA Studio
           </span>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
-          <StorageIndicator storageInfo={studio.storageInfo} compact />
+        <div className="flex items-center gap-1.5 shrink-0">
+          <PWAInstallButton compact />
           <button
             type="button"
             onClick={() => handleTabChange('settings')}
             aria-label="Open studio settings"
-            className="p-2 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 min-h-[40px] min-w-[40px] flex items-center justify-center"
+            aria-current={studio.activeTab === 'settings' ? 'page' : undefined}
+            className={`p-2 rounded-lg min-h-[38px] min-w-[38px] flex items-center justify-center ${
+              studio.activeTab === 'settings'
+                ? 'bg-blue-600/15 text-blue-600 dark:text-blue-400'
+                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
           >
             <Settings className="w-4 h-4" />
           </button>
@@ -247,6 +257,7 @@ export default function App() {
               dspParams={studio.dspParams}
               eqConfig={studio.eqConfig}
               customPresets={studio.customPresets}
+              audioPresetsLibrary={studio.audioPresetsLibrary}
               engine={studio.engine}
               isPlaying={studio.isPlaying}
               currentTime={studio.currentTime}
@@ -259,10 +270,13 @@ export default function App() {
               onResetProfile={studio.resetDspToProfile}
               onChangeParam={studio.updateSingleDspParam}
               onUpdateEq={studio.updateEqConfig}
+              onResetEq={studio.resetEqConfig}
               onChangeEqBandCount={studio.changeEqBandCount}
               onApplyEqPreset={studio.applyEqPreset}
               onSavePreset={studio.createCustomPreset}
               onLoadPreset={studio.loadCustomPreset}
+              onRenamePreset={studio.renameCustomPreset}
+              onUpdatePresetFromCurrent={studio.updateCustomPresetFromCurrent}
               onDeletePreset={studio.removeCustomPreset}
               onSaveVersion={studio.saveAsVersion}
               onLoadVersion={studio.loadVersion}
@@ -271,6 +285,26 @@ export default function App() {
               onGoToExport={() => studio.setActiveTab('export')}
               onGoHome={() => studio.setActiveTab('home')}
               onLoadSample={studio.handleLoadSampleTrack}
+            />
+          )}
+
+          {studio.activeTab === 'system' && (
+            <SystemAudioView
+              detectedOutputDevice={studio.detectedOutputDevice}
+              compatibility={studio.systemCompatibility}
+              isInspecting={studio.isInspectingSystemAudio}
+              activeDeviceProfileId={studio.activeDeviceProfileId}
+              activeDeviceProfile={studio.activeDeviceProfile}
+              customDeviceProfile={studio.customDeviceProfile}
+              activeProject={studio.activeProject}
+              auraPlayerDspEnabled={studio.monitorMode === 'B'}
+              onRefreshCompatibility={studio.refreshSystemAudioStatus}
+              onSelectDeviceProfile={studio.selectDeviceProfile}
+              onUpdateCustomDeviceProfile={studio.updateCustomDeviceProfile}
+              onToggleAuraPlayerDsp={(enabled) => studio.setMonitorMode(enabled ? 'B' : 'A')}
+              onOpenStudio={() => handleTabChange('studio')}
+              onLoadSample={studio.handleLoadSampleTrack}
+              onNotify={studio.showToast}
             />
           )}
 
@@ -353,7 +387,7 @@ export default function App() {
         aria-label="Mobile studio navigation"
         className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 dark:bg-[#0a0d16]/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800/80 grid grid-cols-6 items-center h-16 pb-safe"
       >
-        {NAV_ITEMS.map((item) => {
+        {MOBILE_BOTTOM_NAV_ITEMS.map((item) => {
           const Icon = item.icon;
           const isActive = studio.activeTab === item.id;
           return (

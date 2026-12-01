@@ -220,14 +220,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <div className="pt-2 border-t border-slate-200 dark:border-slate-800/80 space-y-2">
           <div className="flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-200">
             <Cpu className="w-4 h-4 text-blue-500" aria-hidden="true" />
-            <span>Browser DSP Architecture & Practical Limits</span>
+            <span>Browser DSP, Native Android Privacy & Background Execution</span>
           </div>
           <ul className="text-xs text-slate-600 dark:text-slate-400 space-y-1.5 list-disc list-inside leading-relaxed">
             <li>
-              Audio decoding uses the browser&apos;s native media codecs via <code className="font-mono">AudioContext.decodeAudioData</code>, which expands compressed audio into 32-bit float PCM in memory.
+              Audio decoding uses the browser&apos;s native media codecs via <code className="font-mono">AudioContext.decodeAudioData</code>, expanding compressed audio locally in memory.
             </li>
             <li>
-              Very large multi-hour files can exceed browser tab memory quotas; recommended file sizes scale automatically with device memory.
+              No microphone audio, external app playback capture, or local track data is ever recorded, persisted silently, or uploaded.
+            </li>
+            <li>
+              Native Android AURA Player Mode runs strictly inside an explicit Foreground Service (<code className="font-mono">foregroundServiceType=&quot;mediaPlayback&quot;</code>) with persistent media notification controls, pauses safely on Bluetooth disconnect (<code className="font-mono">ACTION_AUDIO_BECOMING_NOISY</code>), and releases audio focus cleanly when stopped.
             </li>
             <li>
               Final exports render deterministically through <code className="font-mono">OfflineAudioContext</code> using the exact same Mid-Side, low-end bass-lock, velvet-noise reflection, and limiter graph as live preview.

@@ -64,9 +64,32 @@ export interface EqConfig {
   presetId: EqPresetId;
   preampDb: number; // -12 to +12 dB
   bassDb: number; // -12 to +12 dB
+  midrangeDb: number; // -12 to +12 dB (1 kHz center contour)
   trebleDb: number; // -12 to +12 dB
+  vocalReduction: number; // 0 to 100 (%) Mid-channel vocal band attenuation
+  balance: number; // -100 (Full Left) to +100 (Full Right)
   gains: number[]; // length matches bandCount, -12 to +12 dB
   limiterEnabled: boolean;
+}
+
+export type DeviceProfileId =
+  | 'wired_iem'
+  | 'wired_headphones'
+  | 'bt_headphones'
+  | 'bt_earbuds'
+  | 'phone_speakers'
+  | 'external_speakers'
+  | 'custom_device';
+
+export interface DeviceProfile {
+  id: DeviceProfileId;
+  name: string;
+  description: string;
+  bassTrimDb: number;
+  midTrimDb: number;
+  trebleTrimDb: number;
+  widthScale: number; // 0.6 to 1.25
+  isCustom?: boolean;
 }
 
 export interface CustomPreset {
@@ -74,5 +97,8 @@ export interface CustomPreset {
   name: string;
   params: DspParams;
   eqConfig: EqConfig;
+  deviceProfileId?: DeviceProfileId;
+  isBuiltIn?: boolean;
   createdAt: number;
+  updatedAt?: number;
 }

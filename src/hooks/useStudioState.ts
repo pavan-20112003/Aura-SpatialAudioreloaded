@@ -1,6 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AppSettings, AudioProject, ProcessedVersion, StorageEstimateInfo } from '../types/audio';
-import type { CustomPreset, DspParams, EqBandCount, EqConfig, EqPresetId, SpatialProfileId } from '../types/processing';
+import type {
+  CustomPreset,
+  DeviceProfile,
+  DeviceProfileId,
+  DspParams,
+  EqBandCount,
+  EqConfig,
+  EqPresetId,
+  SpatialProfileId,
+} from '../types/processing';
 import type { ExportOptions, ExportProgress, ExportResult } from '../types/export';
 import {
   createStudioReferenceTrackFile,
@@ -12,6 +21,7 @@ import { RealtimeAudioEngine, renderAudioOffline } from '../services/audioProces
 import {
   createDefaultEqConfig,
   getEqPresetGains,
+  normalizeEqConfig,
   resampleEqGains,
 } from '../services/dspMath';
 import {
@@ -28,22 +38,34 @@ import {
   listCustomPresets,
   listProjects,
   listVersionsForProject,
+  loadDeviceProfileState,
   loadSettings,
   requestPersistentStorage,
   saveCustomPreset,
+  saveDeviceProfileState,
   saveProcessedVersion,
   saveProjectWithOriginalBlob,
   saveSettings,
   updateProject,
 } from '../services/localStorageService';
 import {
-  clampDspParams,
   getSpatialProfile,
   interpolateProfileParams,
 } from '../services/spatialProfiles';
+import { buildNewCustomPreset, buildPresetLibraryList } from '../services/presetLibrary';
+import {
+  BUILT_IN_DEVICE_PROFILES,
+  detectOutputDeviceHonest,
+  getDeviceProfileById,
+  type DetectedOutputDevice,
+} from '../services/deviceProfiles';
+import {
+  inspectSystemAudioCompatibility,
+  type SystemAudioCompatibilityReport,
+} from '../services/systemAudioCompatibility';
 import { sanitizeFileName, stripExtension } from '../utils/formatters';
 
-export type StudioViewTab = 'home' | 'library' | 'studio' | 'batch' | 'export' | 'settings';
+export type StudioViewTab = 'home' | 'library' | 'studio' | 'system' | 'batch' | 'export' | 'settings';
 
 export function useStudioState() {
   const [activeTab, setActiveTab] = useState<StudioViewTab>('home');
@@ -77,6 +99,15 @@ export function useStudioState() {
   );
   const [eqConfig, setEqConfig] = useState<EqConfig>(() => createDefaultEqConfig(10));
 
+  // Audio Device Profile & System Audio Inspection state
+  const [activeDeviceProfileId, setActiveDeviceProfileId] = useState<DeviceProfileId>('wired_headphones');
+  const [customDeviceProfile, setCustomDeviceProfile] = useState<DeviceProfile>(() => ({
+    ...BUILT_IN_DEVICE_PROFILES[BUILT_IN_DEVICE_PROFILES.length - 1],
+  }));
+  const [detectedOutputDevice, setDetectedOutputDevice] = useState<DetectedOutputDevice | null>(null);
+  const [systemCompatibility, setSystemCompatibility] = useState<SystemAudioCompatibilityReport | null>(null);
+  const [isInspectingSystemAudio, setIsInspectingSystemAudio] = useState(false);
+
   // Playback state
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
@@ -102,6 +133,16 @@ export function useStudioState() {
     engineRef.current = new RealtimeAudioEngine(dspParams, eqConfig);
   }
 
+  const activeDeviceProfile = useMemo(
+    () => getDeviceProfileById(activeDeviceProfileId, customDeviceProfile),
+    [activeDeviceProfileId, customDeviceProfile],
+  );
+
+  const audioPresetsLibrary = useMemo(
+    () => buildPresetLibraryList(customPresets),
+    [customPresets],
+  );
+
   const showToast = useCallback((msg: string) => {
     setStatusToast(msg);
   }, []);
@@ -117,18 +158,40 @@ export function useStudioState() {
     setStorageInfo(est);
   }, []);
 
+  const refreshSystemAudioStatus = useCallback(async () => {
+    setIsInspectingSystemAudio(true);
+    try {
+      const output = await detectOutputDeviceHonest();
+      setDetectedOutputDevice(output);
+      const report = await inspectSystemAudioCompatibility(output);
+      setSystemCompatibility(report);
+    } finally {
+      setIsInspectingSystemAudio(false);
+    }
+  }, []);
+
   const refreshLibrary = useCallback(async () => {
     try {
-      const [projs, vers, presets, loadedSettings] = await Promise.all([
+      const [projs, vers, presets, loadedSettings, devState] = await Promise.all([
         listProjects(),
         listAllVersions(),
         listCustomPresets(),
         loadSettings(),
+        loadDeviceProfileState(),
       ]);
       setProjects(projs);
       setAllVersions(vers);
       setCustomPresets(presets);
       setSettings(loadedSettings);
+      if (devState?.activeDeviceProfileId) {
+        setActiveDeviceProfileId(devState.activeDeviceProfileId as DeviceProfileId);
+      }
+      if (devState?.customDeviceProfile) {
+        setCustomDeviceProfile((prev) => ({
+          ...prev,
+          ...devState.customDeviceProfile,
+        }));
+      }
       await refreshStorageEstimate();
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'Unable to read local audio library.');
@@ -139,10 +202,11 @@ export function useStudioState() {
 
   useEffect(() => {
     void refreshLibrary();
+    void refreshSystemAudioStatus();
     return () => {
       engineRef.current?.dispose();
     };
-  }, [refreshLibrary]);
+  }, [refreshLibrary, refreshSystemAudioStatus]);
 
   // Apply theme attribute/class to document
   useEffect(() => {
@@ -154,10 +218,14 @@ export function useStudioState() {
     }
   }, [settings.theme]);
 
-  // Sync DSP changes to live engine
+  // Sync DSP & Device Profile changes to live engine
   useEffect(() => {
     engineRef.current?.updateDsp(dspParams, eqConfig);
   }, [dspParams, eqConfig]);
+
+  useEffect(() => {
+    engineRef.current?.setDeviceProfile(activeDeviceProfile);
+  }, [activeDeviceProfile]);
 
   useEffect(() => {
     engineRef.current?.setMonitorMode(monitorMode);
@@ -211,6 +279,45 @@ export function useStudioState() {
     [projectVersions, activeVersionId],
   );
 
+  const selectDeviceProfile = useCallback(
+    async (id: DeviceProfileId) => {
+      setActiveDeviceProfileId(id);
+      await saveDeviceProfileState({
+        activeDeviceProfileId: id,
+        customDeviceProfile: {
+          bassTrimDb: customDeviceProfile.bassTrimDb,
+          midTrimDb: customDeviceProfile.midTrimDb,
+          trebleTrimDb: customDeviceProfile.trebleTrimDb,
+          widthScale: customDeviceProfile.widthScale,
+        },
+      });
+      const label = getDeviceProfileById(id, customDeviceProfile).name;
+      showToast(`Audio device profile: ${label}`);
+    },
+    [customDeviceProfile, showToast],
+  );
+
+  const updateCustomDeviceProfile = useCallback(
+    async (partial: Partial<Pick<DeviceProfile, 'bassTrimDb' | 'midTrimDb' | 'trebleTrimDb' | 'widthScale'>>) => {
+      const next: DeviceProfile = {
+        ...customDeviceProfile,
+        ...partial,
+      };
+      setCustomDeviceProfile(next);
+      setActiveDeviceProfileId('custom_device');
+      await saveDeviceProfileState({
+        activeDeviceProfileId: 'custom_device',
+        customDeviceProfile: {
+          bassTrimDb: next.bassTrimDb,
+          midTrimDb: next.midTrimDb,
+          trebleTrimDb: next.trebleTrimDb,
+          widthScale: next.widthScale,
+        },
+      });
+    },
+    [customDeviceProfile],
+  );
+
   const loadProjectIntoStudio = useCallback(
     async (projectId: string, navigateToStudio = true) => {
       setErrorBanner(null);
@@ -239,7 +346,7 @@ export function useStudioState() {
           setIntensity(initialVersion.intensity);
           setStationaryMode(initialVersion.stationaryMode);
           setDspParams(initialVersion.params);
-          setEqConfig(initialVersion.eqConfig);
+          setEqConfig(normalizeEqConfig(initialVersion.eqConfig));
         } else {
           setActiveVersionId(null);
           setProfileId(settings.defaultProfileId);
@@ -277,7 +384,6 @@ export function useStudioState() {
         const { project, audioBuffer } = await inspectAndCreateProject(file);
         await saveProjectWithOriginalBlob(project, file);
 
-        // Create an initial default processed version entry so version history starts cleanly
         const initParams = interpolateProfileParams(
           settings.defaultProfileId,
           settings.defaultIntensity,
@@ -392,23 +498,17 @@ export function useStudioState() {
     [dspParams.motionDirection, profileId, stationaryMode],
   );
 
-  const toggleStationaryMode = useCallback(
-    (stationary: boolean) => {
-      setStationaryMode(stationary);
-      setDspParams((prev) => ({
-        ...prev,
-        motionEnabled: !stationary,
-      }));
-    },
-    [],
-  );
+  const toggleStationaryMode = useCallback((stationary: boolean) => {
+    setStationaryMode(stationary);
+    setDspParams((prev) => ({
+      ...prev,
+      motionEnabled: !stationary,
+    }));
+  }, []);
 
   const updateSingleDspParam = useCallback(
     <K extends keyof DspParams>(key: K, value: DspParams[K]) => {
-      setDspParams((prev) => {
-        const updated = clampDspParams({ ...prev, [key]: value });
-        return updated;
-      });
+      setDspParams((prev) => ({ ...prev, [key]: value }));
       if (key === 'motionEnabled') {
         setStationaryMode(!value);
       } else if (
@@ -439,12 +539,20 @@ export function useStudioState() {
 
   // Equalizer handlers
   const updateEqConfig = useCallback((updater: (prev: EqConfig) => EqConfig) => {
-    setEqConfig((prev) => updater(prev));
+    setEqConfig((prev) => normalizeEqConfig(updater(normalizeEqConfig(prev))));
   }, []);
+
+  const resetEqConfig = useCallback(() => {
+    setEqConfig((prev) => ({
+      ...createDefaultEqConfig(prev.bandCount),
+      enabled: prev.enabled,
+    }));
+    showToast('Reset EQ, Midrange, Vocal Reduction & Balance to flat');
+  }, [showToast]);
 
   const changeEqBandCount = useCallback((nextCount: EqBandCount) => {
     setEqConfig((prev) => ({
-      ...prev,
+      ...normalizeEqConfig(prev),
       bandCount: nextCount,
       gains:
         prev.presetId === 'custom'
@@ -455,7 +563,7 @@ export function useStudioState() {
 
   const applyEqPreset = useCallback((presetId: EqPresetId) => {
     setEqConfig((prev) => ({
-      ...prev,
+      ...normalizeEqConfig(prev),
       enabled: presetId !== 'flat' ? true : prev.enabled,
       presetId,
       gains: getEqPresetGains(presetId, prev.bandCount),
@@ -475,7 +583,6 @@ export function useStudioState() {
       const { monoScore } = await renderAudioOffline(
         activeBuffer.duration > 6
           ? (() => {
-              // Fast 3-second preview snippet for mono compatibility measurement
               const sr = activeBuffer.sampleRate;
               const frames = Math.min(activeBuffer.length, sr * 3);
               const ctx = new OfflineAudioContext(activeBuffer.numberOfChannels, frames, sr);
@@ -488,6 +595,10 @@ export function useStudioState() {
           : activeBuffer,
         dspParams,
         eqConfig,
+        undefined,
+        undefined,
+        undefined,
+        activeDeviceProfile,
       );
 
       const version: ProcessedVersion = {
@@ -515,6 +626,7 @@ export function useStudioState() {
     },
     [
       activeBuffer,
+      activeDeviceProfile,
       activeProject,
       allVersions,
       dspParams,
@@ -534,7 +646,7 @@ export function useStudioState() {
       setIntensity(version.intensity);
       setStationaryMode(version.stationaryMode);
       setDspParams({ ...version.params });
-      setEqConfig({ ...version.eqConfig, gains: [...version.eqConfig.gains] });
+      setEqConfig(normalizeEqConfig(version.eqConfig));
       if (activeProject) {
         await updateProject({ ...activeProject, activeVersionId: version.id });
       }
@@ -640,23 +752,15 @@ export function useStudioState() {
     setTimeout(() => URL.revokeObjectURL(url), 4000);
   }, []);
 
-  // Custom presets
+  // My Audio Presets CRUD (built-in 10 + custom user presets)
   const createCustomPreset = useCallback(
     async (name: string) => {
-      const trimmed = name.trim();
-      if (!trimmed) return;
-      const preset: CustomPreset = {
-        id: `preset_${Date.now()}`,
-        name: trimmed,
-        params: { ...dspParams },
-        eqConfig: { ...eqConfig, gains: [...eqConfig.gains] },
-        createdAt: Date.now(),
-      };
+      const preset = buildNewCustomPreset(name, dspParams, eqConfig, activeDeviceProfileId);
       await saveCustomPreset(preset);
       await refreshLibrary();
-      showToast(`Saved custom preset "${trimmed}"`);
+      showToast(`Saved audio preset "${preset.name}"`);
     },
-    [dspParams, eqConfig, refreshLibrary, showToast],
+    [activeDeviceProfileId, dspParams, eqConfig, refreshLibrary, showToast],
   );
 
   const loadCustomPreset = useCallback(
@@ -664,17 +768,50 @@ export function useStudioState() {
       setProfileId('custom');
       setDspParams({ ...preset.params });
       setStationaryMode(!preset.params.motionEnabled);
-      setEqConfig({ ...preset.eqConfig, gains: [...preset.eqConfig.gains] });
-      showToast(`Applied preset "${preset.name}"`);
+      setEqConfig(normalizeEqConfig(preset.eqConfig));
+      if (preset.deviceProfileId) {
+        setActiveDeviceProfileId(preset.deviceProfileId);
+      }
+      showToast(`Applied audio preset "${preset.name}"`);
     },
     [showToast],
+  );
+
+  const renameCustomPreset = useCallback(
+    async (preset: CustomPreset, newName: string) => {
+      const trimmed = newName.trim();
+      if (!trimmed) return;
+      await saveCustomPreset({
+        ...preset,
+        name: trimmed,
+        updatedAt: Date.now(),
+      });
+      await refreshLibrary();
+      showToast(`Renamed preset to "${trimmed}"`);
+    },
+    [refreshLibrary, showToast],
+  );
+
+  const updateCustomPresetFromCurrent = useCallback(
+    async (preset: CustomPreset) => {
+      await saveCustomPreset({
+        ...preset,
+        params: { ...dspParams },
+        eqConfig: normalizeEqConfig(eqConfig),
+        deviceProfileId: activeDeviceProfileId,
+        updatedAt: Date.now(),
+      });
+      await refreshLibrary();
+      showToast(`Updated preset "${preset.name}" with current settings`);
+    },
+    [activeDeviceProfileId, dspParams, eqConfig, refreshLibrary, showToast],
   );
 
   const removeCustomPreset = useCallback(
     async (id: string) => {
       await deleteCustomPreset(id);
       await refreshLibrary();
-      showToast('Custom preset deleted');
+      showToast('Audio preset removed');
     },
     [refreshLibrary, showToast],
   );
@@ -712,6 +849,7 @@ export function useStudioState() {
             });
           },
           abort.signal,
+          activeDeviceProfile,
         );
 
         const blob = await encodeAudioBuffer(
@@ -798,6 +936,7 @@ export function useStudioState() {
     },
     [
       activeBuffer,
+      activeDeviceProfile,
       activeProject,
       activeVersionId,
       allVersions,
@@ -852,6 +991,7 @@ export function useStudioState() {
     allVersions,
     projectVersions,
     customPresets,
+    audioPresetsLibrary,
     settings,
     storageInfo,
     isLoadingLibrary,
@@ -869,6 +1009,15 @@ export function useStudioState() {
     stationaryMode,
     dspParams,
     eqConfig,
+    activeDeviceProfileId,
+    activeDeviceProfile,
+    customDeviceProfile,
+    detectedOutputDevice,
+    systemCompatibility,
+    isInspectingSystemAudio,
+    selectDeviceProfile,
+    updateCustomDeviceProfile,
+    refreshSystemAudioStatus,
     isPlaying,
     currentTime,
     duration,
@@ -897,6 +1046,7 @@ export function useStudioState() {
     updateSingleDspParam,
     resetDspToProfile,
     updateEqConfig,
+    resetEqConfig,
     changeEqBandCount,
     applyEqPreset,
     saveAsVersion,
@@ -910,6 +1060,8 @@ export function useStudioState() {
     downloadRenderedVersion,
     createCustomPreset,
     loadCustomPreset,
+    renameCustomPreset,
+    updateCustomPresetFromCurrent,
     removeCustomPreset,
     runOfflineExport,
     cancelExport,

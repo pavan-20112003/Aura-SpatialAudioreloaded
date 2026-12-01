@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { ChevronDown, ChevronUp, SlidersHorizontal } from 'lucide-react';
+import { ChevronDown, ChevronUp, RotateCcw, SlidersHorizontal } from 'lucide-react';
 import type { EqBandCount, EqConfig, EqPresetId } from '../types/processing';
 import { buildEqualizerFrequencies } from '../services/dspMath';
 import { formatFrequency } from '../utils/formatters';
@@ -9,6 +9,7 @@ interface EqualizerProps {
   onUpdateEq: (updater: (prev: EqConfig) => EqConfig) => void;
   onChangeBandCount: (count: EqBandCount) => void;
   onApplyPreset: (preset: EqPresetId) => void;
+  onResetEq?: () => void;
 }
 
 const EQ_PRESETS: { id: EqPresetId; label: string }[] = [
@@ -28,12 +29,22 @@ export const Equalizer: React.FC<EqualizerProps> = ({
   onUpdateEq,
   onChangeBandCount,
   onApplyPreset,
+  onResetEq,
 }) => {
   const [expanded, setExpanded] = useState(false);
   const frequencies = useMemo(
     () => buildEqualizerFrequencies(eqConfig.bandCount),
     [eqConfig.bandCount],
   );
+
+  const midrangeDb = eqConfig.midrangeDb ?? 0;
+  const vocalReduction = eqConfig.vocalReduction ?? 0;
+  const balance = eqConfig.balance ?? 0;
+
+  const formatBalanceLabel = (bal: number): string => {
+    if (bal === 0) return 'Center';
+    return bal < 0 ? `L ${Math.abs(bal)}%` : `R ${bal}%`;
+  };
 
   return (
     <section className="rounded-2xl bg-white dark:bg-[#0d101b] border border-slate-200 dark:border-slate-800/90 overflow-hidden">
@@ -51,8 +62,10 @@ export const Equalizer: React.FC<EqualizerProps> = ({
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
               {eqConfig.enabled
-                ? `Active · ${EQ_PRESETS.find((p) => p.id === eqConfig.presetId)?.label ?? 'Custom'} curve`
-                : 'Bypassed · Click to expand and shape frequency bands'}
+                ? `Active · ${EQ_PRESETS.find((p) => p.id === eqConfig.presetId)?.label ?? 'Custom'} curve${
+                    vocalReduction > 0 ? ` · Vocal Cut ${vocalReduction}%` : ''
+                  }${balance !== 0 ? ` · Bal ${formatBalanceLabel(balance)}` : ''}`
+                : 'Bypassed · Expand for 10/20-band EQ, Bass, Midrange, Treble, Vocal Reduction & Balance'}
             </p>
           </div>
         </button>
@@ -88,7 +101,7 @@ export const Equalizer: React.FC<EqualizerProps> = ({
 
       {expanded && (
         <div className="px-5 pb-6 pt-3 border-t border-slate-200 dark:border-slate-800/80 space-y-5">
-          {/* Top toolbar: Band resolution + Preset selector + Limiter */}
+          {/* Top toolbar: Band resolution + Preset selector + Limiter + Reset */}
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
             <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-[#080b14] border border-slate-200 dark:border-slate-800 self-start">
               {([5, 10, 20] as EqBandCount[]).map((count) => (
@@ -135,14 +148,39 @@ export const Equalizer: React.FC<EqualizerProps> = ({
                 />
                 EQ Limiter
               </label>
+
+              <button
+                type="button"
+                onClick={() => {
+                  if (onResetEq) {
+                    onResetEq();
+                  } else {
+                    onApplyPreset('flat');
+                    onUpdateEq((prev) => ({
+                      ...prev,
+                      preampDb: 0,
+                      bassDb: 0,
+                      midrangeDb: 0,
+                      trebleDb: 0,
+                      vocalReduction: 0,
+                      balance: 0,
+                    }));
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 px-2.5 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white min-h-[36px]"
+              >
+                <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                Reset EQ
+              </button>
             </div>
           </div>
 
-          {/* Preamp, Bass, Treble macro controls */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          {/* Preamp, Bass, Midrange, Treble macro controls */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             {[
               { id: 'preampDb' as const, label: 'Preamp', val: eqConfig.preampDb },
               { id: 'bassDb' as const, label: 'Bass Shelf (110 Hz)', val: eqConfig.bassDb },
+              { id: 'midrangeDb' as const, label: 'Midrange (1 kHz)', val: midrangeDb },
               { id: 'trebleDb' as const, label: 'Treble Shelf (8.5 kHz)', val: eqConfig.trebleDb },
             ].map((macro) => (
               <div
@@ -175,6 +213,73 @@ export const Equalizer: React.FC<EqualizerProps> = ({
                 />
               </div>
             ))}
+          </div>
+
+          {/* Vocal Reduction & L/R Balance */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="rounded-xl bg-slate-50 dark:bg-[#080b14] border border-slate-200 dark:border-slate-800/80 p-3">
+              <div className="flex items-center justify-between text-xs">
+                <label htmlFor="eq-vocal-reduction" className="font-medium text-slate-700 dark:text-slate-200">
+                  Vocal Reduction (Center Mid Attenuation)
+                </label>
+                <span className="font-mono tabular-nums text-blue-500">
+                  {vocalReduction}%
+                </span>
+              </div>
+              <input
+                id="eq-vocal-reduction"
+                type="range"
+                min={0}
+                max={100}
+                step={5}
+                value={vocalReduction}
+                onChange={(e) =>
+                  onUpdateEq((prev) => ({
+                    ...prev,
+                    enabled: true,
+                    vocalReduction: Number(e.target.value),
+                  }))
+                }
+                className="studio-slider w-full mt-2"
+              />
+            </div>
+
+            <div className="rounded-xl bg-slate-50 dark:bg-[#080b14] border border-slate-200 dark:border-slate-800/80 p-3">
+              <div className="flex items-center justify-between text-xs">
+                <label htmlFor="eq-lr-balance" className="font-medium text-slate-700 dark:text-slate-200">
+                  L / R Stereo Balance
+                </label>
+                <div className="flex items-center gap-2">
+                  <span className="font-mono tabular-nums text-blue-500">
+                    {formatBalanceLabel(balance)}
+                  </span>
+                  {balance !== 0 && (
+                    <button
+                      type="button"
+                      onClick={() => onUpdateEq((prev) => ({ ...prev, balance: 0 }))}
+                      className="text-[11px] text-slate-500 hover:text-slate-800 dark:hover:text-white underline"
+                    >
+                      Center
+                    </button>
+                  )}
+                </div>
+              </div>
+              <input
+                id="eq-lr-balance"
+                type="range"
+                min={-100}
+                max={100}
+                step={5}
+                value={balance}
+                onChange={(e) =>
+                  onUpdateEq((prev) => ({
+                    ...prev,
+                    balance: Number(e.target.value),
+                  }))
+                }
+                className="studio-slider w-full mt-2"
+              />
+            </div>
           </div>
 
           {/* Multi-band frequency sliders */}

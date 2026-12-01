@@ -100,9 +100,35 @@ export function createDefaultEqConfig(bandCount: EqBandCount = 10): EqConfig {
     presetId: 'flat',
     preampDb: 0,
     bassDb: 0,
+    midrangeDb: 0,
     trebleDb: 0,
+    vocalReduction: 0,
+    balance: 0,
     gains: new Array(bandCount).fill(0),
     limiterEnabled: true,
+  };
+}
+
+export function normalizeEqConfig(raw?: Partial<EqConfig> | null): EqConfig {
+  const bandCount: EqBandCount =
+    raw?.bandCount === 5 || raw?.bandCount === 20 ? raw.bandCount : 10;
+  const base = createDefaultEqConfig(bandCount);
+  const gains =
+    Array.isArray(raw?.gains) && raw.gains.length === bandCount
+      ? raw.gains.map((g) => (Number.isFinite(g) ? Math.max(-12, Math.min(12, g)) : 0))
+      : base.gains;
+  return {
+    ...base,
+    ...raw,
+    bandCount,
+    midrangeDb: Number.isFinite(raw?.midrangeDb) ? Number(raw?.midrangeDb) : 0,
+    vocalReduction: Number.isFinite(raw?.vocalReduction)
+      ? Math.max(0, Math.min(100, Number(raw?.vocalReduction)))
+      : 0,
+    balance: Number.isFinite(raw?.balance)
+      ? Math.max(-100, Math.min(100, Number(raw?.balance)))
+      : 0,
+    gains,
   };
 }
 
